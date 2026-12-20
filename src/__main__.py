@@ -1,4 +1,3 @@
-#!/bin/python3
 """WSGI Turnstile test server."""
 from __future__ import annotations
 import typing

@@ -270,9 +270,10 @@ class TurnstileMiddleware:
         """Find preferred compression encoding for challenge response.
 
         Parse Accept-Encoding header with q weights.  Find compression encodings that
-        are supported and return the best one.
+        are supported and return the one with the smallest compressed size.
         """
         # For example: "Accept-Encoding: zstd;q=1.0, br;q=0.9, gzip;q=0.8"
+        # Implicity ignore "identity;q=0" by falling back to no compression
         accept_encoding = environ.get("HTTP_ACCEPT_ENCODING", "")
         if not accept_encoding:
             return ""
@@ -292,8 +293,10 @@ class TurnstileMiddleware:
                 c_index = self.compression_order.index(e_w[0])
             except ValueError:
                 continue
-            ordered.append((weight, c_index))
+            # ignore q weight and weight by compressed size
+            size = len(self.compressed_challenge[e_w[0]])
+            ordered.append((size, c_index))
         if not ordered:
             return ""
         ordered.sort()
-        return self.compression_order[ordered[-1][1]]
+        return self.compression_order[ordered[0][1]]
