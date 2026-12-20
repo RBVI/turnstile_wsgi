@@ -7,29 +7,29 @@ Sucessfully getting that token causes a reload (a GET request) of same
 URL with the token given via a cookie.  The middleware sees that GET,
 and if token verifies, falls through to the next middleware/application.
 
-By default, Turnstile challenges are skipped for requests with authenticated
-users, from private networks, and for image, audio, video, and json requests.
+By default, Turnstile challenges are skipped for requests with
+authenticated users, from private networks, and for direct image, audio,
+video, font, and json requests.
 """
 from __future__ import annotations
-import ipaddress
+import typing
 from http.cookies import SimpleCookie
-import mimetypes
 import re
 import sys
-import typing
 import urllib.parse
 import uuid
 import requests
-if sys.version_info >= (3, 11):
-    from wsgiref.types import WSGIApplication, WSGIEnvironment, StartResponse
-else:
-    class WSGIEnvironment:
-        """Placeholder."""
-    class StartResponse:
-        """Placeholder."""
-    class WSGIApplication:
-        """Placeholder."""
-# compression packages
+from . import skipfuncs
+if typing.TYPE_CHECKING:
+    from collections.abc import Iterable, Callable
+    if sys.version_info >= (3, 11):
+        from wsgiref.types import WSGIApplication, WSGIEnvironment, StartResponse
+    else:
+        from .types import WSGIApplication, WSGIEnvironment, StartResponse
+
+#
+# Detect optional compression packages that can be used for HTTP encoding.
+#
 try:
     import brotli
     HAS_BROTLI = True
@@ -45,45 +45,26 @@ try:
     HAS_ZLIB = True
 except ImportError:
     HAS_ZLIB = False
-try:
+if sys.version_info >= (3, 14):
     from compression import zstd
     HAS_ZSTD = True
-except ImportError:
+else:
     try:
         import zstandard as zstd
         HAS_ZSTD = True
     except ImportError:
         HAS_ZSTD = False
 
-SITE_KEY_LENGTH = 24
-"""Length of Turnstile site key."""
-SECRET_KEY_LENGTH = 35
-"""Length of Turnstile secret key."""
+###############################################################################
 
-SAFE_NETWORKS = {
-    # Don't use Turnstile for local accesses
-    # localhost
-    ipaddress.IPv4Network("127.0.0.0/8"),
-    ipaddress.IPv6Network("::1/128"),
-    # private networks
-    ipaddress.IPv4Network("10.0.0.0/8"),
-    ipaddress.IPv4Network("172.16.0.0/12"),
-    ipaddress.IPv4Network("192.168.0.0/16"),
-    ipaddress.IPv6Network("fc00::/7"),
-}
-"""Networks to skip Turnstile check on."""
 
-DIRECT_FETCH = {
-    "audio",
-    "image",
-    "video",
-}
-"""Mime type (not including subtype) to skip Turnstile check on."""
-
-COOKIE_NAME = "snafu"
+COOKIE_NAME: str = "ts_snafu"
 """Cookie used to store Turnstile token."""
 
-CHALLENGE = b"""\
+#
+# The HTML used to do the Turnstile challenge
+#
+CHALLENGE: bytes = b"""\
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -98,7 +79,7 @@ CHALLENGE = b"""\
       turnstile.render(w, {
         sitekey: "SITE_KEY",
         callback: function(t) {
-          document.cookie = `%s=${encodeURIComponent(t)}; max-age=1; path=/; samesite=strict`;
+          document.cookie = `COOKIE_NAME=${encodeURIComponent(t)}; max-age=1; path=/; samesite=strict`;
           location.reload()
         },
         "error-callback": function(e) {
@@ -118,58 +99,30 @@ CHALLENGE = b"""\
   </script>
 </body>
 </html>
-""" % (COOKIE_NAME.encode(),)
+"""
+
+###############################################################################
 
 
-def is_safe_network(environ: WSGIEnvironment) -> bool:
-    """Return if request is from a safe network.
-
-    Checks if IP address is in :py:data:`SAFE_NETWORKS`.
-    By default, private networks, and localhost are safe.
-    """
-    client_ip = ipaddress.ip_address(environ.get("REMOTE_ADDR"))
-    return any(client_ip in network for network in SAFE_NETWORKS)
-
-
-def is_user_authenticated(environ: WSGIEnvironment) -> bool:
-    """Return if connection is authenticated by web server."""
-    return bool(environ.get("REMOTE_USER"))
-
-
-def is_direct_fetch(environ: WSGIEnvironment) -> bool:
-    """Check if directly fetching into an image/audio/video.
-
-    Turnstile will fail to work if the response won't be interpreted
-    as HTML (i.e., no JavaScript support).  Since the mime types of
-    the URL are guessed, most of possible Sec-Fetch-Dest values are
-    not supported.  So an alternative may need to be implemented for
-    your setup.
-    """
-    sec_fetch_dest = environ.get("HTTP_SEC_FETCH_DEST", "").lower()
-    if sec_fetch_dest in DIRECT_FETCH:
-        path_info = environ["PATH_INFO"]
-        mime_type = mimetypes.guess_type("file://" + path_info)[0]
-        if mime_type:
-            mtype, subtype = mime_type.split("/")
-            if sec_fetch_dest == mtype:
-                # URL's mimetype matches what was requested
-                return True
-            if sec_fetch_dest == "json" and subtype == "json":
-                return True
-    return False
-
-
-def default_pass_thru(environ: WSGIEnvironment) -> bool:
-    """Provide default pass through function.
+def default_skip(environ: WSGIEnvironment) -> bool:
+    """Provide default skip function.
 
     Skip Turnstile challenge on (a) authenticated connections,
-    (b) direct fetching of audio, video, images, and JSON,
+    (b) direct fetching of audio, video, images, fonts, and JSON,
     (c) on safe networks.
     """
-    return is_user_authenticated(environ) or is_direct_fetch(environ) or is_safe_network(environ)
+    return (
+        skipfuncs.is_user_authenticated(environ)
+        or skipfuncs.is_direct_fetch(environ)
+        or skipfuncs.is_safe_network(environ)
+    )
 
 
-class TurnstileMiddleware(WSGIApplication):
+class VerificationError(Exception):
+    """Turnstile verification error."""
+
+
+class TurnstileMiddleware:
     """Turnstile WSGI Middleware.
 
     Arguments are the Turnstile site key, secret key, and an optional
@@ -177,26 +130,28 @@ class TurnstileMiddleware(WSGIApplication):
     challenge should be skipped.
     """
 
-    TIMEOUT = 10      # how many seconds to wait for Cloudflare to respond
-    MAX_RETRIES = 3   # how many times to retry validation request
+    TIMEOUT = 10            # how many seconds to wait for Cloudflare to respond
+    MAX_RETRIES = 3         # how many times to retry validation request
+    SITE_KEY_LENGTH = 24    # Length of Turnstile site key
+    SECRET_KEY_LENGTH = 35  # Length of Turnstile secret key
 
-    def __init__(self, app: WSGIApplication, site_key: bytes, secret_key: bytes, pass_thru: typing.Callable[[WSGIEnvironment], bool] = default_pass_thru) -> None:
+    def __init__(self, app: WSGIApplication, site_key: bytes, secret_key: bytes, skip: Callable[[WSGIEnvironment], bool] = default_skip) -> None:
         """Create middleware."""
-        if len(site_key) != SITE_KEY_LENGTH:
+        if len(site_key) != self.SITE_KEY_LENGTH:
             msg = "site_key is wrong length"
             raise ValueError(msg)
-        if len(secret_key) != SECRET_KEY_LENGTH:
+        if len(secret_key) != self.SECRET_KEY_LENGTH:
             msg = "secret_key is wrong length"
             raise ValueError(msg)
         self.app = app
         self.site_key = site_key
         self.secret_key = secret_key
-        self.pass_thru = pass_thru
+        self.skip = skip
         # minify challenge
         trailing_space = re.compile(rb"([>){},:;=]) ")
-        chall = CHALLENGE.replace(b"SITE_KEY", site_key).replace(b" =", b"=")
+        chall = CHALLENGE.replace(b"COOKIE_NAME", COOKIE_NAME.encode()).replace(b"SITE_KEY", site_key).replace(b" =", b"=")
         self.challenge = trailing_space.sub(lambda t: t.group(1), b" ".join(chall.split()))
-        # compressed challenges — compress once, reuse many times
+        # compress challenge once for each supported compression type
         self.compressed_challenge = {}
         self.compression_order = []
         if HAS_GZIP:
@@ -218,12 +173,12 @@ class TurnstileMiddleware(WSGIApplication):
         if HAS_ZSTD:
             self.compression_order.append("zstd")
             self.compressed_challenge["zstd"] = zstd.compress(self.challenge)
-        # sort so smallest compressed challenge is last, aka, best
+        # order compressed challenges so smallest is last, aka, best
         self.compression_order.sort(key=lambda x: -len(self.compressed_challenge[x]))
 
-    def __call__(self, environ: WSGIEnvironment, start_response: StartResponse) -> bytes:
+    def __call__(self, environ: WSGIEnvironment, start_response: StartResponse) -> Iterable[bytes]:
         """Implement Turnstile protocol."""
-        if self.pass_thru and self.pass_thru(environ):
+        if self.skip is not None and self.skip(environ):
             return self.app(environ, start_response)
         method = environ["REQUEST_METHOD"]
         if method != "GET":
@@ -233,6 +188,7 @@ class TurnstileMiddleware(WSGIApplication):
         cookies = SimpleCookie()
         cookies.load(environ.get("HTTP_COOKIE", ""))
         if COOKIE_NAME not in cookies:
+            # issue challenge
             status = "200 OK"
             content_type = "text/html; charset=utf-8"
             compressed = self.get_content_encoding(environ)
@@ -242,9 +198,9 @@ class TurnstileMiddleware(WSGIApplication):
                 response_body = [self.challenge]
         else:
             try:
-                self.verify_request(environ, cookies[COOKIE_NAME].value)
+                self.verify_token(environ, cookies[COOKIE_NAME].value)
                 return self.app(environ, start_response)
-            except (RuntimeError, Exception) as err:
+            except VerificationError as err:
                 response_body = [
                     b"Verification failed: ",
                     str(err).replace("-", " ").encode(errors="replace"),
@@ -261,12 +217,13 @@ class TurnstileMiddleware(WSGIApplication):
         start_response(status, headers)
         return response_body
 
-    def verify_request(self, environ: WSGIEnvironment, token: str) -> None:
+    def verify_token(self, environ: WSGIEnvironment, token: str) -> None:
         """Verify Cloudflare Turnstile token."""
         token = urllib.parse.unquote(token)
         user_ip = environ.get("REMOTE_ADDR")
 
         # Validate against Cloudflare
+        info: dict = {}  # needed for mypy
         count = 0
         idempotency_key = str(uuid.uuid4())
         while count < self.MAX_RETRIES:
@@ -307,7 +264,7 @@ class TurnstileMiddleware(WSGIApplication):
         if not error_codes:
             error_codes = ["unknown error"]
         msg = " ".join(e for e in error_codes)
-        raise RuntimeError(msg)
+        raise VerificationError(msg)
 
     def get_content_encoding(self, environ: WSGIEnvironment) -> str:
         """Find preferred compression encoding for challenge response.
@@ -315,6 +272,7 @@ class TurnstileMiddleware(WSGIApplication):
         Parse Accept-Encoding header with q weights.  Find compression encodings that
         are supported and return the best one.
         """
+        # For example: "Accept-Encoding: zstd;q=1.0, br;q=0.9, gzip;q=0.8"
         accept_encoding = environ.get("HTTP_ACCEPT_ENCODING", "")
         if not accept_encoding:
             return ""
@@ -333,8 +291,6 @@ class TurnstileMiddleware(WSGIApplication):
             try:
                 c_index = self.compression_order.index(e_w[0])
             except ValueError:
-                c_index = -1
-            if c_index == -1:
                 continue
             ordered.append((weight, c_index))
         if not ordered:

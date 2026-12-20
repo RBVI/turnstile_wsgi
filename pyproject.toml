@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "turnstile_wsgi"
+version = "1.0"
+description = "WSGI middleware for Cloudflare Turnstile"
+readme = "README.md"
+authors = [
+    { name = "Greg Couch", email = "gregcouch@gmail.com" }
+]
+requires-python = ">=3.8"
+license = { text = "MIT" }
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
+
+[project.optional-dependencies]
+
+# recommended, but not required
+compression = [
+    "brotli~=1.0",
+    "zstandard; python_version < '3.11'"
+]
