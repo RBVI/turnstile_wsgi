@@ -49,6 +49,16 @@ def is_user_authenticated(environ: WSGIEnvironment) -> bool:
 ###############################################################################
 
 
+def is_trac_authenticated(environ: WSGIEnvironment) -> bool:
+    """Return if user is logged into Trac."""
+    from http.cookies import SimpleCookie
+    cookie = SimpleCookie(environ.get("HTTP_COOKIE", ""))
+    return "trac_auth" in cookie
+
+
+###############################################################################
+
+
 DIRECT_FETCH = {
     "audio",
     "font",
