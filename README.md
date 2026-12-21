@@ -4,33 +4,15 @@ Protecting WSGI applications from Bots
 To prevent a web site from being overrun by bots, some sort of test
 needs to be done to see if the request is legitimate or not.  Bots are
 constantly being improved, so it helps if the prevention technology is
-constangly being improved too.  Cloudflare Turnstile[^1] is one such
+constantly being improved too.  Cloudflare Turnstile[^1] is one such
 technology.
 
 The TurnstileMiddleware class implements the Cloudflare Turnstile
 challenge algorithm in WSGI[^2] middleware.  The middleware intercepts
 HTTP GET requests and sends specially crafted HTML with JavaScript to
 get a single use Cloudflare Turnstile token.  With that token, the web
-page is reloaded, which preserves the browswer history, and invokes the
+page is reloaded, which preserves the browser history, and invokes the
 next middleware/application.
-
-
-When should the Turnstile challenge be skipped?
------------------------------------------------
-
-By default, the TurnstileMiddleware skips the Turnstile challenge in the
-following cases:
-
-* If the user has authenticated with the web server
-  - avoids rechecking users you know
-* If the request is from a private (unrouted) network
-  - not from the Internet, so any bot access is from your own bot
-* If the request is directly fetching an image, audio, video, font, or JSON
-  - Turnstile requires JavaScript to work.  So it can't be used if the
-    HTTP request won't be interpreted as HTML.
-
-An alternate `skip` function should be written if any of the above
-assumptions are incorrect or insufficient.
 
 
 How to Use
@@ -57,8 +39,55 @@ SECRET_KEY = 'value from Cloudflare'
 application = turnstile_wsgi.TurnstileMiddleware(application, SITE_KEY, SECRET_KEY)
 ```
 
-If the default skip function is inadequate or incorrect, an alternative
-can be passed as an additional argument to TurnstileMiddleware.
+If the default skip function is inadequate or incorrect (see below),
+an alternative can be passed as an additional argument to TurnstileMiddleware.
+
+
+Implementation
+--------------
+
+The HTML code used for the Turnstile challenge is minified and compressed
+with the site key.  Many compression algorithms are supported.  The smallest
+compressed version acceptable to the web browser is returned.
+
+The challenge code sets a secure transient HTTP cookie to communicate the
+Cloudflare Turnstile token to the response processing.  That technique
+makes it so there is only one entry in the web browser's history, instead
+of two, for the web page.  The cookie name can be changed by setting it
+before creating the TurnstileMiddleware instance:
+
+```
+turnstile_wsgi.COOKIE_NAME = "NEW_NAME"
+```
+
+
+When should the Turnstile challenge be skipped?
+-----------------------------------------------
+
+By default, the TurnstileMiddleware skips the Turnstile challenge in the
+following cases:
+
+* If the user has authenticated with the web server
+  - avoids rechecking users you know
+* If the request is from a private (unrouted) network
+  - not from the Internet, so any bot access is from your own bot
+* If the request is directly fetching an image, audio, video, font, or JSON
+  - Turnstile requires JavaScript to work.  So it can't be used if the
+    HTTP request won't be interpreted as HTML.
+
+A simple modification would be to extend the set of known safe networks
+before using TurnstileMiddleware.  For example:
+
+```
+turnstile_wsgi.skipfuncs.SAFE_NETWORKS.add(ipaddress.IPv4Network("MY_NETWORK_CIDR"))
+```
+
+In your setup, you may have additional knowledge of when the Turnstile
+challenge can be skipped.  For example, the Trac[^6] wiki and issue tracking
+system keeps track of authenticated users independently of the web server.
+
+An alternate `skip` function should be supplied to TurnstileMiddleware if
+any of the above assumptions are incorrect or insufficient.
 
 
 Test Server
@@ -97,3 +126,4 @@ References
 [^3]: [Turnstile Developer Documentation](https://developers.cloudflare.com/turnstile/)
 [^4]: [Turnstile Testing](https://developers.cloudflare.com/turnstile/troubleshooting/testing/)
 [^5]: [Google Brotli Compression](https://github.com/google/brotli)
+[^6]: [Trac Integrated SCM &amp; Project Management](https://trac.edgewall.org/)
