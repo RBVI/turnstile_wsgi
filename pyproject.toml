@@ -18,6 +18,10 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 
+dependencies = [
+    "requests>=2.32.0"
+]
+
 [project.optional-dependencies]
 
 # recommended, but not required
