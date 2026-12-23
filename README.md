@@ -8,20 +8,21 @@ constantly being improved too.  Cloudflare Turnstile[^1] is one such
 technology.
 
 The TurnstileMiddleware class implements the Cloudflare Turnstile
-challenge algorithm in WSGI[^2] middleware.  The middleware intercepts
-HTTP GET requests and sends specially crafted HTML with JavaScript to
-get a single use Cloudflare Turnstile token.  With that token, the web
-page is reloaded, which preserves the browser history, and invokes the
-next middleware/application.
+challenge algorithm in WSGI[^2] middleware.  It is designed to be a
+simple verification layer before your application logic.  The middleware
+intercepts HTTP GET requests and sends specially crafted HTML with
+JavaScript to get a single use Cloudflare Turnstile token.  With that
+token, the web page is reloaded, which preserves the browser history,
+and invokes the encapsulated WSGI application.
 
 
 How to Use
 ----------
 
-It is recommended to install the Google Brotli[^5] compression support.
-Brotli compression is widely supported and gives the smallest version
-of the challenge code.  That is done automatically if you install using
-`python3 -m pip install turnstile_wsgi[compression]`.
+> It is recommended to install the Google Brotli[^5] compression support.
+> Brotli compression is widely supported and gives the smallest version
+> of the challenge code.  That is done automatically if you install using
+> `python3 -m pip install turnstile_wsgi[compression]`.
 
 In the web server configuration, give the path to the WSGI Python file.
 For example, for Apache:
